@@ -51,6 +51,7 @@ export type Gite = {
   active: boolean;
   pendingReview?: boolean; // ajouté par le client, tarif à vérifier
   pointeuseChantierId?: string; // chantier correspondant dans la Pointeuse LPF
+  pointeuseLdprChantierId?: string; // chantier correspondant dans la Pointeuse (avec profils, projet pointeuse-ldpr)
   notifyAdmin?: boolean;
   createdAt?: string;
   updatedAt?: string;

@@ -77,7 +77,7 @@ export default function SettingsPage() {
             <RefreshCw className="size-4" /> Synchroniser les calendriers au prochain passage
           </button>
           <p className="muted text-sm">
-            <strong className="text-zinc-800 dark:text-zinc-200">Pointeuse LPF</strong> : les passages confirmés des 6 prochaines semaines y sont envoyés une fois par jour, vers 19 h (les passages pointés sont alors marqués effectués).{" "}
+            <strong className="text-zinc-800 dark:text-zinc-200">Pointeuse LPF et Pointeuse</strong> : les passages confirmés des 6 prochaines semaines y sont envoyés une fois par jour, vers 19 h (les passages pointés sont alors marqués effectués).{" "}
             {settings.pointeuseError
               ? <span className="text-rose-600">Dernier envoi en erreur : {settings.pointeuseError}</span>
               : settings.lastPointeuseRun ? <>Dernier envoi {timeAgo(settings.lastPointeuseRun)}.</> : <>Pas encore configurée.</>}
