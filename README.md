@@ -7,6 +7,7 @@ pour **Les Petites Fées**, service de nettoyage à Marche-en-Famenne.
 - **Gestionnaires** : tableau de bord, calendrier global (mois / semaine / liste), validation des demandes en masse, alertes de fin de mois, synchronisation Airbnb / Booking (iCal), tarifs au forfait ou à l'heure, linge & stock, journal des e-mails.
 - **Automatique** : relances des clients le 20 et le 25 du mois, e-mails de confirmation / refus / changement de date.
 - **Fiches de contrôle** : la fiche remplie sur place dans la Pointeuse LPF (modèles A1, A2, B1, G1 dans `scripts/fiches/`) part en PDF avec le mail « Nettoyage effectué » du soir, pour les gîtes comme pour les bureaux et autres lieux qui en ont une.
+- **Pointeuses** : les passages confirmés partent chaque soir vers la Pointeuse LPF (secret `POINTEUSE_SERVICE_ACCOUNT`, projet pointeuse-lpf) et vers la Pointeuse avec profils (secret `POINTEUSE_LDPR_SERVICE_ACCOUNT`, projet pointeuse-ldpr). Une pointeuse sans clé est simplement ignorée.
 - **PWA** : s'installe sur téléphone comme une application, consultable même avec un réseau faible.
 
 Hébergé sur **GitHub Pages** (gratuit) · données dans **Firebase Firestore** (région Belgique) · automatisations par **GitHub Actions**.

@@ -6,7 +6,7 @@
  *  5. Synchronisation iCal Airbnb / Booking (toutes les heures, ou sur demande)
  *  6. Relances de fin de mois (jours configurés dans les paramètres)
  *  7. Passages réguliers : création des prochaines dates (toujours 4 mois à l'avance)
- *  8. Envoi du planning vers la Pointeuse LPF (toutes les heures, si la clé est configurée)
+ *  8. Envoi du planning vers les pointeuses (Pointeuse LPF et Pointeuse, une fois par jour, si leur clé est configurée)
  *
  * Usage local : FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm run automation
  */
@@ -18,7 +18,7 @@ import { APP_URL, send, sendSms, type Attachment } from "./lib/mailer";
 import { adminRequestsEmail, adminSignupEmail, doneSummaryEmail, inviteEmail, ownerUpdateEmail, reminderEmail } from "./lib/emails";
 import { MAX_ICS_BYTES, isReservation, parseIcs, safeFeedUrl } from "./lib/ical";
 import { extendAll } from "./lib/recurrences";
-import { initPointeuse, syncPointeuse } from "./lib/pointeuse";
+import { configuredPointeuses, initPointeuse, syncPointeuse, type PointeuseTarget } from "./lib/pointeuse";
 import { FICHES_COLLECTION, estValidee, ficheId, nomFichierPdf, remplirPdf, type FicheControle } from "./lib/fiches-controle";
 import { DEFAULT_SETTINGS, type Gite, type Mission, type Profile, type Settings } from "../src/lib/types";
 import { addDays, currentPeriod, formatDate, periodBounds, periodLabel, shiftPeriod, toISODate, todayISO } from "../src/lib/format";
@@ -123,22 +123,31 @@ async function notifyOwners(s: Settings, people: Map<string, Profile>) {
 }
 
 /* ---------------- 4. Résumé du soir : nettoyages effectués (+ fiches de contrôle) ---------------- */
-/** Base de la pointeuse pour lire les fiches de contrôle, ou null (clé absente ou abîmée : mail sans fiche) */
-function pointeuseOuNull(): Firestore | null {
-  try { return initPointeuse(); } catch (e) { console.error("Fiches de contrôle : pointeuse injoignable :", e); return null; }
+/** Bases des pointeuses pour lire les fiches de contrôle (clé absente ou abîmée : ignorée, mail sans fiche) */
+type PointeuseDb = { target: PointeuseTarget; pt: Firestore };
+function pointeusesJoignables(): PointeuseDb[] {
+  const out: PointeuseDb[] = [];
+  for (const target of configuredPointeuses()) {
+    try { const pt = initPointeuse(target); if (pt) out.push({ target, pt }); } catch (e) { console.error(`Fiches de contrôle : ${target.label} injoignable :`, e); }
+  }
+  return out;
 }
 
-/** Fiche de contrôle validée du passage (remplie dans la pointeuse), ou null */
-async function ficheDuPassage(pt: Firestore | null, m: Mission, g?: Gite & { pointeuseChantierId?: string }): Promise<FicheControle | null> {
-  if (!pt || !g?.pointeuseChantierId) return null;
-  try {
-    const snap = await pt.collection(FICHES_COLLECTION).doc(ficheId(g.pointeuseChantierId, m.date)).get();
-    const f = snap.exists ? { id: snap.id, ...snap.data() } : null;
-    return estValidee(f) ? f : null;
-  } catch (e) {
-    console.error(`Fiche de contrôle de ${m.date} ${g.name} :`, e);
-    return null;
+/** Fiche de contrôle validée du passage (remplie dans une des pointeuses), ou null */
+async function ficheDuPassage(pts: PointeuseDb[], m: Mission, g?: Gite): Promise<{ fiche: FicheControle; pt: Firestore } | null> {
+  if (!g) return null;
+  for (const { target, pt } of pts) {
+    const chantierId = g[target.link];
+    if (!chantierId) continue;
+    try {
+      const snap = await pt.collection(FICHES_COLLECTION).doc(ficheId(chantierId, m.date)).get();
+      const f = snap.exists ? { id: snap.id, ...snap.data() } : null;
+      if (estValidee(f)) return { fiche: f, pt };
+    } catch (e) {
+      console.error(`Fiche de contrôle de ${m.date} ${g.name} (${target.label}) :`, e);
+    }
   }
+  return null;
 }
 
 async function notifyDone(s: Settings, people: Map<string, Profile>) {
@@ -148,16 +157,16 @@ async function notifyDone(s: Settings, people: Map<string, Profile>) {
   await db.doc("settings/main").set({ lastDoneSummaryRun: todayISO() }, { merge: true });
   if (snap.empty) return 0;
   const gites = await giteMap();
-  const pt = pointeuseOuNull();
+  const pts = pointeusesJoignables();
   // Gîtes : toujours annoncés. Autres lieux (bureaux, appartements…) : seulement avec une fiche de contrôle validée.
-  const groups = new Map<string, { m: Mission; fiche: FicheControle | null }[]>();
+  const groups = new Map<string, { m: Mission; fiche: FicheControle | null; pt: Firestore | null }[]>();
   for (const d of snap.docs) {
     const m = { id: d.id, ...d.data() } as Mission;
     const g = gites.get(m.giteId);
     if (m.status !== "DONE" || !g) continue;
-    const fiche = await ficheDuPassage(pt, m, g);
-    if (g.kind !== "GITE" && !fiche) continue;
-    groups.set(m.ownerEmail, [...(groups.get(m.ownerEmail) ?? []), { m, fiche }]);
+    const found = await ficheDuPassage(pts, m, g);
+    if (g.kind !== "GITE" && !found) continue;
+    groups.set(m.ownerEmail, [...(groups.get(m.ownerEmail) ?? []), { m, fiche: found?.fiche ?? null, pt: found?.pt ?? null }]);
   }
   let sent = 0;
   for (const [email, items] of groups) {
@@ -165,12 +174,12 @@ async function notifyDone(s: Settings, people: Map<string, Profile>) {
     if (!p || !p.active || !p.notifyEmail) continue;
     items.sort((a, b) => a.m.date.localeCompare(b.m.date));
     const attachments: Attachment[] = [];
-    const jointes: FicheControle[] = [];
-    for (const { fiche } of items) {
-      if (!fiche) continue;
+    const jointes: { fiche: FicheControle; pt: Firestore }[] = [];
+    for (const { fiche, pt } of items) {
+      if (!fiche || !pt) continue;
       try {
         attachments.push({ filename: nomFichierPdf(fiche), content: Buffer.from(await remplirPdf(fiche)), contentType: "application/pdf" });
-        jointes.push(fiche);
+        jointes.push({ fiche, pt });
       } catch (e) {
         console.error(`PDF de la fiche ${fiche.id} :`, e);
       }
@@ -179,8 +188,8 @@ async function notifyDone(s: Settings, people: Map<string, Profile>) {
     const status = await send(db, p.email, subject, mail, s, kind, undefined, attachments);
     sent++;
     // La pointeuse affiche « Envoyée au client » sur la fiche
-    if (status === "SENT" && pt) {
-      for (const f of jointes) {
+    if (status === "SENT") {
+      for (const { fiche: f, pt } of jointes) {
         await pt.collection(FICHES_COLLECTION).doc(f.id!).update({ envoyeeLe: now(), envoyeeA: p.email })
           .catch((e) => console.error(`Fiche ${f.id} : envoi non noté :`, e));
       }
@@ -319,28 +328,34 @@ async function monthlyReminders(s: Settings, people: Map<string, Profile>) {
   return results;
 }
 
-/* ---------------- 8. Pointeuse LPF ---------------- */
+/* ---------------- 8. Pointeuses (Pointeuse LPF et Pointeuse) ---------------- */
 async function pointeuse(force: boolean) {
-  if (!process.env.POINTEUSE_SERVICE_ACCOUNT && !process.env.POINTEUSE_EMULATOR) return null;
-  // Tout est dans le try : une clé de la pointeuse abîmée ne doit jamais bloquer les e-mails ni l'iCal
-  try {
-    const last = (await db.doc("settings/main").get()).data()?.lastPointeuseRun as string | undefined;
-    // Une fois par jour, au premier passage après 19 h (les pointages de la journée sont finis), sauf envoi forcé
-    const doneToday = !!last && toISODate(new Date(last)) === todayISO();
-    if (!force && (doneToday || new Date().getHours() < POINTEUSE_HOUR)) return null;
-    const pt = initPointeuse();
-    if (!pt) return null;
-    const r = await syncPointeuse(db, pt);
-    await db.doc("settings/main").set({ lastPointeuseRun: now(), pointeuseError: null }, { merge: true });
-    if (r.created || r.updated || r.deleted || r.newChantiers.length || r.fiches.length) {
-      await db.collection("activity").add({ at: now(), by: "Pointeuse", message: `Planning envoyé : ${r.created} ajouté(s), ${r.updated} modifié(s), ${r.deleted} retiré(s)${r.newChantiers.length ? ` · nouveaux chantiers : ${r.newChantiers.join(", ")}` : ""}${r.fiches.length ? ` · ${r.fiches.length} fiche(s) chantier complétée(s)` : ""}` });
+  const targets = configuredPointeuses();
+  if (!targets.length) return null;
+  const last = (await db.doc("settings/main").get()).data()?.lastPointeuseRun as string | undefined;
+  // Une fois par jour, au premier passage après 19 h (les pointages de la journée sont finis), sauf envoi forcé
+  const doneToday = !!last && toISODate(new Date(last)) === todayISO();
+  if (!force && (doneToday || new Date().getHours() < POINTEUSE_HOUR)) return null;
+  const results: Record<string, object> = {};
+  const errors: string[] = [];
+  // Chaque pointeuse dans son propre try : une clé abîmée ne bloque ni l'autre pointeuse, ni les e-mails, ni l'iCal
+  for (const target of targets) {
+    try {
+      const pt = initPointeuse(target);
+      if (!pt) continue;
+      const r = await syncPointeuse(db, pt, false, target);
+      if (r.created || r.updated || r.deleted || r.newChantiers.length || r.fiches.length) {
+        await db.collection("activity").add({ at: now(), by: target.label, message: `Planning envoyé : ${r.created} ajouté(s), ${r.updated} modifié(s), ${r.deleted} retiré(s)${r.newChantiers.length ? ` · nouveaux chantiers : ${r.newChantiers.join(", ")}` : ""}${r.fiches.length ? ` · ${r.fiches.length} fiche(s) chantier complétée(s)` : ""}` });
+      }
+      results[target.key] = { ajoutes: r.created, modifies: r.updated, retires: r.deleted, chantiers: r.newChantiers.length, effectues: r.validated.length };
+    } catch (e) {
+      errors.push(`${target.label} : ${e instanceof Error ? e.message : String(e)}`);
+      console.error(`${target.label} :`, e);
+      results[target.key] = { erreur: true };
     }
-    return { ajoutes: r.created, modifies: r.updated, retires: r.deleted, chantiers: r.newChantiers.length, effectues: r.validated.length };
-  } catch (e) {
-    await db.doc("settings/main").set({ pointeuseError: (e instanceof Error ? e.message : String(e)).slice(0, 300) }, { merge: true });
-    console.error("Pointeuse :", e);
-    return { erreur: true };
   }
+  await db.doc("settings/main").set({ lastPointeuseRun: now(), pointeuseError: errors.length ? errors.join(" · ").slice(0, 300) : null }, { merge: true });
+  return results;
 }
 
 /* ---------------- 9. Durées de conservation (RGPD) ---------------- */
