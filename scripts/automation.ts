@@ -6,7 +6,7 @@
  *  5. Synchronisation iCal Airbnb / Booking (toutes les heures, ou sur demande)
  *  6. Relances de fin de mois (jours configurés dans les paramètres)
  *  7. Passages réguliers : création des prochaines dates (toujours 4 mois à l'avance)
- *  8. Envoi du planning vers la Pointeuse LPF (toutes les heures, si la clé est configurée)
+ *  8. Envoi du planning et des chantiers vers la Pointeuse LPF et la Pointeuse (une fois par jour, si leur clé est configurée)
  *
  * Usage local : FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 npm run automation
  */
@@ -18,12 +18,12 @@ import { APP_URL, send, sendSms, type Attachment } from "./lib/mailer";
 import { adminRequestsEmail, adminSignupEmail, doneSummaryEmail, inviteEmail, ownerUpdateEmail, reminderEmail } from "./lib/emails";
 import { MAX_ICS_BYTES, isReservation, parseIcs, safeFeedUrl } from "./lib/ical";
 import { extendAll } from "./lib/recurrences";
-import { initPointeuse, syncPointeuse } from "./lib/pointeuse";
+import { POINTEUSES, initPointeuse, pointeuseConfigured, syncPointeuse, validateFromPointages, type ValidationSource } from "./lib/pointeuse";
 import { FICHES_COLLECTION, estValidee, ficheId, nomFichierPdf, remplirPdf, type FicheControle } from "./lib/fiches-controle";
 import { DEFAULT_SETTINGS, type Gite, type Mission, type Profile, type Settings } from "../src/lib/types";
 import { addDays, currentPeriod, formatDate, periodBounds, periodLabel, shiftPeriod, toISODate, todayISO } from "../src/lib/format";
 
-/** Heure (Bruxelles) à partir de laquelle l'envoi quotidien vers la Pointeuse LPF est fait */
+/** Heure (Bruxelles) à partir de laquelle l'envoi quotidien vers les pointeuses est fait */
 const POINTEUSE_HOUR = 19;
 
 const { db } = initAdmin();
@@ -319,28 +319,43 @@ async function monthlyReminders(s: Settings, people: Map<string, Profile>) {
   return results;
 }
 
-/* ---------------- 8. Pointeuse LPF ---------------- */
+/* ---------------- 8. Pointeuse LPF et Pointeuse ---------------- */
 async function pointeuse(force: boolean) {
-  if (!process.env.POINTEUSE_SERVICE_ACCOUNT && !process.env.POINTEUSE_EMULATOR) return null;
-  // Tout est dans le try : une clé de la pointeuse abîmée ne doit jamais bloquer les e-mails ni l'iCal
-  try {
-    const last = (await db.doc("settings/main").get()).data()?.lastPointeuseRun as string | undefined;
-    // Une fois par jour, au premier passage après 19 h (les pointages de la journée sont finis), sauf envoi forcé
-    const doneToday = !!last && toISODate(new Date(last)) === todayISO();
-    if (!force && (doneToday || new Date().getHours() < POINTEUSE_HOUR)) return null;
-    const pt = initPointeuse();
-    if (!pt) return null;
-    const r = await syncPointeuse(db, pt);
-    await db.doc("settings/main").set({ lastPointeuseRun: now(), pointeuseError: null }, { merge: true });
-    if (r.created || r.updated || r.deleted || r.newChantiers.length || r.fiches.length) {
-      await db.collection("activity").add({ at: now(), by: "Pointeuse", message: `Planning envoyé : ${r.created} ajouté(s), ${r.updated} modifié(s), ${r.deleted} retiré(s)${r.newChantiers.length ? ` · nouveaux chantiers : ${r.newChantiers.join(", ")}` : ""}${r.fiches.length ? ` · ${r.fiches.length} fiche(s) chantier complétée(s)` : ""}` });
+  const targets = POINTEUSES.filter(pointeuseConfigured);
+  if (!targets.length) return null;
+  const settings = (await db.doc("settings/main").get()).data() ?? {};
+  const sources: ValidationSource[] = [];
+  const result: Record<string, unknown> = {};
+  // Chaque pointeuse dans son propre try : une clé abîmée ne bloque ni l'autre pointeuse, ni les e-mails, ni l'iCal
+  for (const target of targets) {
+    try {
+      const last = settings[target.runField] as string | undefined;
+      // Une fois par jour, au premier passage après 19 h (les pointages de la journée sont finis), sauf envoi forcé
+      const doneToday = !!last && toISODate(new Date(last)) === todayISO();
+      if (!force && (doneToday || new Date().getHours() < POINTEUSE_HOUR)) continue;
+      const pt = initPointeuse(target);
+      if (!pt) continue;
+      const r = await syncPointeuse(db, pt, false, target);
+      sources.push(r.source);
+      await db.doc("settings/main").set({ [target.runField]: now(), [target.errorField]: null }, { merge: true });
+      if (r.created || r.updated || r.deleted || r.newChantiers.length || r.fiches.length) {
+        await db.collection("activity").add({ at: now(), by: target.label, message: `Planning envoyé : ${r.created} ajouté(s), ${r.updated} modifié(s), ${r.deleted} retiré(s)${r.newChantiers.length ? ` · nouveaux chantiers : ${r.newChantiers.join(", ")}` : ""}${r.fiches.length ? ` · ${r.fiches.length} fiche(s) chantier complétée(s)` : ""}` });
+      }
+      result[target.key] = { ajoutes: r.created, modifies: r.updated, retires: r.deleted, chantiers: r.newChantiers.length };
+    } catch (e) {
+      await db.doc("settings/main").set({ [target.errorField]: (e instanceof Error ? e.message : String(e)).slice(0, 300) }, { merge: true });
+      console.error(`${target.label} :`, e);
+      result[target.key] = { erreur: true };
     }
-    return { ajoutes: r.created, modifies: r.updated, retires: r.deleted, chantiers: r.newChantiers.length, effectues: r.validated.length };
-  } catch (e) {
-    await db.doc("settings/main").set({ pointeuseError: (e instanceof Error ? e.message : String(e)).slice(0, 300) }, { merge: true });
-    console.error("Pointeuse :", e);
-    return { erreur: true };
   }
+  if (!sources.length) return Object.keys(result).length ? result : null;
+  try {
+    result.effectues = (await validateFromPointages(db, sources)).length;
+  } catch (e) {
+    console.error("Pointeuses, passages effectués :", e);
+    result.effectues = "erreur";
+  }
+  return result;
 }
 
 /* ---------------- 9. Durées de conservation (RGPD) ---------------- */

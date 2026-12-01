@@ -19,8 +19,8 @@ export default function SettingsPage() {
   const save = async () => {
     setBusy(true);
     try {
-      const { lastReminderRun, lastAutomationRun, syncRequestedAt, lastPointeuseRun, pointeuseError, lastDoneSummaryRun, ...rest } = s;
-      void lastReminderRun; void lastAutomationRun; void syncRequestedAt; void lastPointeuseRun; void pointeuseError; void lastDoneSummaryRun;
+      const { lastReminderRun, lastAutomationRun, syncRequestedAt, lastPointeuseRun, pointeuseError, lastPointeuseLdprRun, pointeuseLdprError, lastDoneSummaryRun, ...rest } = s;
+      void lastReminderRun; void lastAutomationRun; void syncRequestedAt; void lastPointeuseRun; void pointeuseError; void lastPointeuseLdprRun; void pointeuseLdprError; void lastDoneSummaryRun;
       await saveSettings(rest);
       toast("Paramètres enregistrés");
     } catch {
@@ -77,11 +77,16 @@ export default function SettingsPage() {
             <RefreshCw className="size-4" /> Synchroniser les calendriers au prochain passage
           </button>
           <p className="muted text-sm">
-            <strong className="text-zinc-800 dark:text-zinc-200">Pointeuse LPF</strong> : les passages confirmés des 6 prochaines semaines y sont envoyés une fois par jour, vers 19 h (les passages pointés sont alors marqués effectués).{" "}
-            {settings.pointeuseError
-              ? <span className="text-rose-600">Dernier envoi en erreur : {settings.pointeuseError}</span>
-              : settings.lastPointeuseRun ? <>Dernier envoi {timeAgo(settings.lastPointeuseRun)}.</> : <>Pas encore configurée.</>}
+            <strong className="text-zinc-800 dark:text-zinc-200">Pointeuse LPF et Pointeuse</strong> : les passages confirmés des 6 prochaines semaines et les fiches des lieux (chantiers) y sont envoyés une fois par jour, vers 19 h (les passages pointés dans l&apos;une ou l&apos;autre sont alors marqués effectués).
           </p>
+          {([["Pointeuse LPF", settings.lastPointeuseRun, settings.pointeuseError], ["Pointeuse", settings.lastPointeuseLdprRun, settings.pointeuseLdprError]] as const).map(([label, last, error]) => (
+            <p key={label} className="muted text-sm">
+              <strong className="text-zinc-800 dark:text-zinc-200">{label}</strong> :{" "}
+              {error
+                ? <span className="text-rose-600">Dernier envoi en erreur : {error}</span>
+                : last ? <>Dernier envoi {timeAgo(last)}.</> : <>Pas encore configurée.</>}
+            </p>
+          ))}
         </section>
       </div>
     </>

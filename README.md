@@ -67,6 +67,19 @@ Le site est en ligne sur `https://<pseudo>.github.io/<depot>/` après ~2 minutes
 
 > Sans `SMTP_USER`/`SMTP_PASS`, les e-mails sont « simulés » : ils apparaissent dans *Journal* mais ne partent pas.
 
+### Pointeuse LPF et Pointeuse (optionnel)
+Les passages confirmés des 6 prochaines semaines et les fiches des lieux (chantiers) sont envoyés une fois par jour,
+vers 19 h, aux **deux** pointeuses : mêmes lignes de planning, mêmes chantiers. Les passages pointés dans l'une ou
+l'autre sont ensuite marqués effectués. Chaque pointeuse a sa clé de compte de service (Firebase → Paramètres du projet
+→ Comptes de service → Générer une nouvelle clé privée), à coller dans un secret GitHub :
+
+| Secret | Projet Firebase |
+|---|---|
+| `POINTEUSE_SERVICE_ACCOUNT` | `pointeuse-lpf` (Pointeuse LPF) |
+| `POINTEUSE_LDPR_SERVICE_ACCOUNT` | `pointeuse-ldpr` (Pointeuse) |
+
+Une pointeuse sans clé est simplement ignorée. Envoi immédiat : *Actions → Envoyer le planning aux pointeuses → Run workflow*.
+
 ### SMS (optionnel)
 Ajouter les secrets `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_SMS_FROM` : les clients qui ont coché « Rappels par SMS » reçoivent aussi la relance de fin de mois par SMS.
 
