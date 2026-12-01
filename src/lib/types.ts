@@ -51,6 +51,7 @@ export type Gite = {
   active: boolean;
   pendingReview?: boolean; // ajouté par le client, tarif à vérifier
   pointeuseChantierId?: string; // chantier correspondant dans la Pointeuse LPF
+  ldprChantierId?: string; // chantier correspondant dans la Pointeuse
   notifyAdmin?: boolean;
   createdAt?: string;
   updatedAt?: string;
@@ -156,6 +157,8 @@ export type Settings = {
   lastPointeuseRun?: string; // dernier envoi du planning vers la Pointeuse LPF
   lastDoneSummaryRun?: string; // dernier résumé « nettoyages effectués » envoyé aux clients (AAAA-MM-JJ)
   pointeuseError?: string | null;
+  lastPointeuseLdprRun?: string; // dernier envoi du planning vers la Pointeuse
+  pointeuseLdprError?: string | null;
   syncRequestedAt?: string | null;
 };
 
